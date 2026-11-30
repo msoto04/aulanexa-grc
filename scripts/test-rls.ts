@@ -29,10 +29,20 @@ for (const u of users) {
   const { data: esc } = await sb.from('profiles').update({ role: 'admin' }).eq('id', me!.id).select();
   if (u.role !== 'admin') expect(!esc || esc.length === 0, 'no puede cambiarse el rol a admin');
 
-  // 2. Intentar crear un riesgo
-  const { error: insErr } = await sb.from('risks').insert({ risk_id: 'R-99', name: 'prueba', asset_id: 'INF-01', threat_code: '[A.6]', inh_likelihood: 1, inh_impact: 1 });
+  // 2. Intentar crear un riesgo (ID distinto por usuario para que no choquen)
+  const testId = `R-T${users.indexOf(u) + 1}`;
+  const { error: insErr } = await sb.from('risks').insert({ risk_id: testId, name: 'prueba de privilegios', asset_id: 'INF-01', threat_code: '[A.6]', inh_likelihood: 1, inh_impact: 1 });
   const canCreate = ['admin', 'gestor'].includes(u.role);
-  expect(canCreate ? !insErr : !!insErr, canCreate ? 'puede crear riesgos' : 'no puede crear riesgos');
+  if (canCreate) expect(!insErr, `puede crear riesgos${insErr ? ' (error: ' + insErr.message + ')' : ''}`);
+  else expect(!!insErr && /row-level security/i.test(insErr.message), `no puede crear riesgos (bloqueado por RLS${insErr && !/row-level/i.test(insErr.message) ? ', pero el error fue: ' + insErr.message : ''})`);
+
+  // 2b. Segregación de funciones: intentar validar un tratamiento propio
+  const { data: mine } = await sb.from('treatments').select('id, risk_id, control_id').eq('owner_id', me!.id).eq('status', 'Pendiente de validación').limit(1);
+  if (mine && mine.length) {
+    const t = mine[0];
+    const { error: valErr } = await sb.from('treatments').update({ validation: 'Validado' }).eq('id', t.id);
+    expect(!!valErr, `no puede validar su propio tratamiento (${t.risk_id} · ${t.control_id})${valErr ? ': «' + valErr.message + '»' : ''}`);
+  }
 
   // 3. Intentar modificar un riesgo que no es suyo
   if (u.role === 'responsable' || u.role === 'validador' || u.role === 'direccion') {
@@ -49,6 +59,6 @@ for (const u of users) {
 }
 // Limpieza: solo admin puede borrar riesgos
 { const sb = client(); await sb.auth.signInWithPassword({ email: 'admin@aulanexa.test', password: DEMO_PASSWORD });
-  const { data } = await sb.from('risks').delete().eq('risk_id', 'R-99').select(); line(`\n(limpieza: admin borra R-99 de prueba → ${data?.length ?? 0} fila)`); }
+  const { data } = await sb.from('risks').delete().or('risk_id.like.R-T%,risk_id.eq.R-99').select(); line(`\n(limpieza: admin borra los riesgos de prueba → ${data?.length ?? 0} filas)`); }
 line(`\n${fails === 0 ? 'Todas las comprobaciones correctas.' : fails + ' comprobaciones fallidas.'}`);
 process.exit(fails ? 1 : 0);
